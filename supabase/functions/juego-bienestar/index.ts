@@ -1,7 +1,11 @@
 // Juego /juego-bienestar ("Operación Tanque Lleno"): registra cada partida (invitado o registrado, con UTM y respuestas)
 // y envía el diagnóstico personalizado por correo a quien está registrado.
 // Acciones (POST JSON, campo "action"):
-//   iniciar   → { utm_*, referrer, lead_token? }   crea la partida. Devuelve { partida_id, registrado }.
+//   iniciar   → { utm_*, referrer, lead_token?, empezar? }  crea la partida al abrir la página (visita);
+//               con empezar=true (jugar de nuevo) queda empezada. Devuelve { partida_id, registrado }.
+//   empezar   → { partida_id }                    clic en "Empezar a jugar".
+//   evento    → { partida_id, tipo, metodo? }     pasos del registro del invitado: tipo "modal" (vio el modal)
+//               o "registro_pedido" (pidió el código o abrió Google; metodo "email" | "google").
 //   responder → { partida_id, caso, letra }       guarda la respuesta; el servidor recalcula puntos y salud.
 //   finalizar → { partida_id, lead_token? }       cierra la partida; si hay lead válido, envía el diagnóstico.
 //   vincular  → { partida_id, lead_token }        tras registrarse en el modal: enlaza la partida y envía el diagnóstico.
@@ -24,7 +28,8 @@ const cors = {
 const responder = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
 
-const MAX_PARTIDAS_HORA_IP = 40;
+// Cada visita crea una partida: el límite deja jugar a una oficina entera detrás de la misma IP.
+const MAX_PARTIDAS_HORA_IP = 120;
 const SITIO = (env("SITIO_URL") || "https://www.soyproceso.com").replace(/\/$/, "");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -151,6 +156,7 @@ Deno.serve(async (req) => {
         utm_term: texto(d.utm_term, 160), utm_content: texto(d.utm_content, 160), referrer: texto(d.referrer, 500),
         user_agent: texto(req.headers.get("user-agent"), 300), ip_hash: ipHash,
         subscriber_id: sub?.id ?? null, registrado_al_iniciar: Boolean(sub),
+        empezo_at: d.empezar === true ? new Date().toISOString() : null,
       }).select("id").single();
       if (error) throw new Error(`insert partida: ${error.message}`);
       return responder({ partida_id: data.id, registrado: Boolean(sub), nombre: sub?.full_name ?? null });
@@ -158,6 +164,28 @@ Deno.serve(async (req) => {
 
     const partida = await cargar(sb, d.partida_id);
     if (!partida) return responder({ error: "Partida no encontrada" }, 404);
+
+    // -------------------------------------------------------------- empezar
+    if (d.action === "empezar") {
+      if (!partida.empezo_at) {
+        await sb.from("juego_partidas").update({ empezo_at: new Date().toISOString(), updated_at: new Date().toISOString() }).eq("id", partida.id);
+      }
+      return responder({ ok: true });
+    }
+
+    // --------------------------------------------------------------- evento
+    if (d.action === "evento") {
+      const ahora = new Date().toISOString();
+      if (d.tipo === "modal" && !partida.modal_visto_at) {
+        await sb.from("juego_partidas").update({ modal_visto_at: ahora, updated_at: ahora }).eq("id", partida.id);
+      } else if (d.tipo === "registro_pedido" && !partida.registro_pedido_at) {
+        const metodo = d.metodo === "google" || d.metodo === "email" ? d.metodo : null;
+        await sb.from("juego_partidas").update({ registro_pedido_at: ahora, registro_metodo: metodo, updated_at: ahora }).eq("id", partida.id);
+      } else if (d.tipo !== "modal" && d.tipo !== "registro_pedido") {
+        return responder({ error: "Evento desconocido" }, 422);
+      }
+      return responder({ ok: true });
+    }
 
     // ------------------------------------------------------------ responder
     if (d.action === "responder") {
@@ -171,7 +199,10 @@ Deno.serve(async (req) => {
       if (!r) return responder({ error: "Respuesta inválida" }, 422);
       const nuevas = [...respuestas, r];
       const m = calcular(nuevas);
-      await sb.from("juego_partidas").update({ respuestas: nuevas, billetera: m.billetera, salud: m.salud, updated_at: new Date().toISOString() }).eq("id", partida.id);
+      const ahora = new Date().toISOString();
+      await sb.from("juego_partidas").update({
+        respuestas: nuevas, billetera: m.billetera, salud: m.salud, updated_at: ahora, empezo_at: partida.empezo_at ?? ahora,
+      }).eq("id", partida.id);
       return responder({ ok: true, ...m });
     }
 

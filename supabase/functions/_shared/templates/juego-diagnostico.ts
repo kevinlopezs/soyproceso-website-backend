@@ -48,7 +48,8 @@ export function diagnosticoHtml(d: DatosDiagnostico): string {
     const p = PILL[r.calidad];
     return `<tr><td style="padding:0 32px 12px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e5e7eb;border-radius:14px;"><tr><td style="padding:14px 16px;">
 <p style="margin:0 0 4px;font-size:12px;color:${MUTED};">${escapar(caso.hora)} · ${escapar(caso.titulo)}</p>
-<p style="margin:0 0 8px;font-size:15px;line-height:22px;color:#111827;"><b>Opción ${escapar(r.letra)}:</b> ${escapar(o.texto)}</p>
+<p style="margin:0 0 8px;font-size:14px;line-height:21px;color:#4b5563;">${escapar(caso.escenario)}</p>
+<p style="margin:0 0 8px;font-size:15px;line-height:22px;color:#111827;"><b>Elegiste ${escapar(r.letra)}:</b> ${escapar(o.texto)}</p>
 <span style="display:inline-block;background:${p.fondo};color:${p.texto};font-size:12px;font-weight:bold;padding:3px 10px;border-radius:999px;">${p.etiqueta} · ${r.delta > 0 ? "+" : ""}${r.delta} salud · −${r.costo} pts</span>
 <p style="margin:10px 0 0;font-size:14px;line-height:21px;color:#374151;">${escapar(o.nota)}</p>
 </td></tr></table></td></tr>`;
@@ -105,7 +106,7 @@ export function diagnosticoTexto(d: DatosDiagnostico): string {
     `${e.titulo}\n${e.subtitulo}\nBilletera: ${d.billetera} pts · Estado real: ${e.nombre}\n${e.insight}`,
     "Tus decisiones del día:\n" + d.respuestas.map((r) => {
       const { caso, opcion: o } = opcion(r);
-      return `- ${caso.hora} ${caso.titulo}: opción ${r.letra} (${PILL[r.calidad].etiqueta}). ${o.nota}`;
+      return `- ${caso.hora} ${caso.titulo}\n  ${caso.escenario}\n  Elegiste ${r.letra}: ${o.texto} (${PILL[r.calidad].etiqueta}). ${o.nota}`;
     }).join("\n"),
     "Tus recomendaciones:\n" + d.recomendaciones.map((r) => `${r.titulo}\n${r.acciones.map((a) => `  - ${a}`).join("\n")}`).join("\n"),
     `Tu compromiso de esta semana: «${d.compromiso}»`,
