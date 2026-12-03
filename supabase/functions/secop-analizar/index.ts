@@ -45,7 +45,8 @@ import {
 const env = (k: string) => Deno.env.get(k) ?? "";
 const UA_NAVEGADOR =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129 Safari/537.36";
-const MAX_DESCARGA = 25 * 1024 * 1024;
+// DeepSeek acepta PDF de hasta 100 MB; 60 MB cubre los escaneos grandes de SECOP sin pasarse de la memoria de la función.
+const MAX_DESCARGA = 60 * 1024 * 1024;
 const MAX_ENTRADA_ZIP = 12 * 1024 * 1024;
 const MAX_ARCHIVOS_ZIP = 6;
 const PRESUPUESTO_PASO_MS = 100_000; // lo que falta de los ~150 s se deja para guardar y responder
@@ -239,6 +240,11 @@ async function competenciaAbierta(db: SupabaseClient, p: Record<string, any>) {
 }
 
 /** Síntesis de COMPETENCIA: ofertas de datos abiertos + cronología de documentos + resúmenes. */
+async function noLeidos(db: SupabaseClient, analisisId: string) {
+  const { data } = await db.from("secop_analisis_docs").select("nombre, detalle").eq("analisis_id", analisisId).eq("estado", "error");
+  return (data ?? []) as Array<{ nombre: string; detalle: string | null }>;
+}
+
 async function sintetizarCompetencia(db: SupabaseClient, a: Record<string, any>, acc: Acumulado) {
   const { data: docs } = await db.from("secop_analisis_docs").select("nombre, resumen").eq("analisis_id", a.id).eq("estado", "ok");
   const resumenes = (docs ?? []).filter((d) => d.resumen);
@@ -253,7 +259,7 @@ async function sintetizarCompetencia(db: SupabaseClient, a: Record<string, any>,
   const abiertos = await competenciaAbierta(db, p);
   const bruto = await sintetizarConIa(
     PROMPT_SINTESIS_COMPETENCIA,
-    mensajeSintesisCompetencia(datosProceso, abiertos, (todos ?? []).slice(0, 80) as any, resumenes as any),
+    mensajeSintesisCompetencia(datosProceso, abiertos, (todos ?? []).slice(0, 80) as any, resumenes as any, await noLeidos(db, a.id)),
     acc,
   );
   return normalizarResultadoCompetencia(bruto);
@@ -271,7 +277,7 @@ async function sintetizar(db: SupabaseClient, a: Record<string, any>, acc: Acumu
     ciudad: p.ciudad, departamento: p.departamento, duracion: p.duracion, codigo_unspsc: p.codigo_unspsc, tipo_contrato: p.tipo_contrato,
   };
   const competencia = await competenciaAbierta(db, p);
-  const bruto = await sintetizarConIa(PROMPT_SINTESIS, mensajeSintesis(datosProceso, resumenes as any, PERFIL_SOY_PROCESO, competencia), acc);
+  const bruto = await sintetizarConIa(PROMPT_SINTESIS, mensajeSintesis(datosProceso, resumenes as any, PERFIL_SOY_PROCESO, competencia, await noLeidos(db, a.id)), acc);
   const resultado = normalizarResultado(bruto);
 
   return resultado;

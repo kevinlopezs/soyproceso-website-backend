@@ -106,6 +106,8 @@ export async function chat(
     max_tokens: opciones.maxTokens ?? 4000,
     temperature: 0.1,
     stream: false,
+    // deepseek-flash "piensa" por defecto y ese razonamiento gasta el mismo max_tokens: el JSON salía cortado.
+    thinking: { type: "disabled" },
   };
   if (opciones.json) cuerpo.response_format = { type: "json_object" };
   const r = await f(`${baseUrl()}/chat/completions`, {
@@ -196,10 +198,11 @@ export function mensajeSintesis(
   resumenes: Array<{ nombre: string; resumen: unknown }>,
   perfil: string,
   competencia: unknown = null,
+  noLeidos: Array<{ nombre: string; detalle: string | null }> = [],
 ): string {
   // Se recorta para no pasar el contexto: cada resumen ya es corto.
   const docs = resumenes.map((d) => `### ${d.nombre}\n${JSON.stringify(d.resumen).slice(0, 6000)}`).join("\n\n");
-  return `PERFIL DE SOY PROCESO SAS:\n${perfil}\n\nDATOS DEL PROCESO (SECOP II):\n${JSON.stringify(proceso)}\n\nCOMPETENCIA (datos abiertos, ofertas publicadas tras el cierre):\n${competencia ? JSON.stringify(competencia) : "sin datos"}\n\nRESUMEN POR DOCUMENTO:\n${docs}\n\nDevuelve el JSON.`;
+  return `PERFIL DE SOY PROCESO SAS:\n${perfil}\n\nDATOS DEL PROCESO (SECOP II):\n${JSON.stringify(proceso)}\n\nCOMPETENCIA (datos abiertos, ofertas publicadas tras el cierre):\n${competencia ? JSON.stringify(competencia) : "sin datos"}\n\nRESUMEN POR DOCUMENTO:\n${docs}${avisoNoLeidos(noLeidos)}\n\nDevuelve el JSON.`;
 }
 
 // ── Costos ───────────────────────────────────────────────────────────────────────────────────
@@ -345,9 +348,17 @@ export function mensajeSintesisCompetencia(
   datosAbiertos: unknown,
   cronologiaDocs: Array<{ nombre: string; fecha_carga: string | null }>,
   resumenes: Array<{ nombre: string; resumen: unknown }>,
+  noLeidos: Array<{ nombre: string; detalle: string | null }> = [],
 ): string {
   const docs = resumenes.map((d) => `### ${d.nombre}\n${JSON.stringify(d.resumen).slice(0, 6000)}`).join("\n\n");
-  return `DATOS DEL PROCESO (SECOP II):\n${JSON.stringify(proceso)}\n\nDATOS ABIERTOS (ofertas publicadas y adjudicación):\n${JSON.stringify(datosAbiertos)}\n\nFECHA DE PUBLICACIÓN DE CADA DOCUMENTO:\n${JSON.stringify(cronologiaDocs)}\n\nRESUMEN POR DOCUMENTO:\n${docs}\n\nDevuelve el JSON.`;
+  return `DATOS DEL PROCESO (SECOP II):\n${JSON.stringify(proceso)}\n\nDATOS ABIERTOS (ofertas publicadas y adjudicación):\n${JSON.stringify(datosAbiertos)}\n\nFECHA DE PUBLICACIÓN DE CADA DOCUMENTO:\n${JSON.stringify(cronologiaDocs)}\n\nRESUMEN POR DOCUMENTO:\n${docs}${avisoNoLeidos(noLeidos)}\n\nDevuelve el JSON.`;
+}
+
+/** Documentos que no se pudieron leer: la IA no debe concluir que "el proceso no dice X" si X pudo estar en ellos. */
+export function avisoNoLeidos(noLeidos: Array<{ nombre: string; detalle: string | null }>): string {
+  if (!noLeidos.length) return "";
+  const lista = noLeidos.map((d) => `- ${d.nombre}${d.detalle ? ` (${d.detalle})` : ""}`).join("\n");
+  return `\n\nDOCUMENTOS QUE NO SE PUDIERON LEER (su contenido NO está en los resúmenes):\n${lista}\nNo afirmes que el proceso no exige o no menciona algo solo porque no aparece arriba: pudo estar en estos documentos. Si falta información clave, dilo en "riesgos" indicando que hay que revisar esos documentos a mano.`;
 }
 
 const numero = (v: unknown): number | null => {

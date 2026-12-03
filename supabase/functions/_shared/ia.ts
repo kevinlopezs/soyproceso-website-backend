@@ -66,7 +66,7 @@ export async function resumirArchivo(nombre: string, bytes: Uint8Array, acc: Acu
           { role: "system", content: promptDocumento },
           { role: "user", content: [{ type: "file", file_id: fileId }, { type: "text", text: `Documento: ${nombre}. Devuelve el JSON.` }] },
         ],
-        { maxTokens: 3000 },
+        { json: true, maxTokens: 8000 },
       );
       sumar(acc, r.uso);
       if (proposito === "text_recognition") acc.paginas += paginasEstimadas(bytes.length);
