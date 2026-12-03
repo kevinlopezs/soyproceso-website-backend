@@ -3,7 +3,8 @@
 //   google       → { credential } ID token de Google Identity Services; se verifica en el servidor.
 //   email_start  → { email } crea el suscriptor pendiente y envía un OTP de 6 dígitos por correo.
 //   email_verify → { email, code } valida el OTP y activa al suscriptor.
-// En todas: post_id, slug, utm_*, referrer (de qué blog vino el lead).
+// En todas: post_id, slug, utm_*, referrer (de qué blog vino el lead). slug = "juego-bienestar" si viene del juego.
+// google y email_verify devuelven lead_token: el sitio lo guarda para que el juego sepa a quién enviar el diagnóstico.
 // Cada lead también queda como usuario de Supabase Auth con rol 'lead' (sin permisos ni sesión).
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.7";
@@ -25,6 +26,13 @@ const responder = (body: unknown, status = 200) =>
 const JWKS = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
 const OTP_VIDA_MIN = 10;
 const OTP_MAX_INTENTOS = 5;
+const SLUG_JUEGO = "juego-bienestar";
+const esJuego = (ctx: { slug: string | null }) => ctx.slug === SLUG_JUEGO;
+
+async function tokenDe(sb: Sb, subscriberId: string): Promise<string | null> {
+  const { data } = await sb.from("blog_subscribers").select("lead_token").eq("id", subscriberId).maybeSingle();
+  return data?.lead_token ?? null;
+}
 
 // deno-lint-ignore no-explicit-any
 type Sb = any;
@@ -98,7 +106,7 @@ async function vincularUsuario(sb: Sb, subscriberId: string, p: { email: string;
     email,
     email_confirm: true,
     user_metadata: {
-      full_name: p.nombre ?? "", avatar_url: p.avatar ?? null, signup_source: "blog",
+      full_name: p.nombre ?? "", avatar_url: p.avatar ?? null, signup_source: esJuego(p.ctx) ? "juego" : "blog",
       source_slug: p.ctx.slug, source_post_id: p.ctx.post_id,
     },
   });
@@ -115,6 +123,8 @@ async function vincularUsuario(sb: Sb, subscriberId: string, p: { email: string;
 // Correo de bienvenida: el artículo de origen, otros 3 artículos y el WhatsApp. Se envía una sola vez y un fallo
 // nunca debe romper el registro.
 async function enviarBienvenida(sb: Sb, subscriberId: string, email: string, nombre: string | null, ctx: Contexto) {
+  // Desde el juego la bienvenida es el correo con el diagnóstico (lo envía la función juego-bienestar).
+  if (esJuego(ctx)) return;
   try {
     const { data: sub } = await sb.from("blog_subscribers").select("unsubscribe_token,welcome_sent_at").eq("id", subscriberId).maybeSingle();
     if (!sub || sub.welcome_sent_at) return;
@@ -163,6 +173,8 @@ async function evento(sb: Sb, subscriberId: string, type: string, ctx: Contexto,
 }
 
 async function avisarLead(email: string, nombre: string | null, metodo: string, ctx: Contexto) {
+  // El juego avisa al equipo por su cuenta, con el resultado de la partida.
+  if (esJuego(ctx)) return;
   const blog = ctx.slug ? `https://www.soyproceso.com/blog/${ctx.slug}` : "(sin blog)";
   const resumen = `${nombre ? nombre + " · " : ""}${email} · ${metodo === "google" ? "Google" : "Correo"}`;
   await notificar({
@@ -215,7 +227,7 @@ Deno.serve(async (req) => {
         await enviarBienvenida(sb, r.id, email, nombre, ctx);
         await avisarLead(email, nombre, "google", ctx);
       }
-      return responder({ ok: true, nombre });
+      return responder({ ok: true, nombre, lead_token: await tokenDe(sb, r.id) });
     }
 
     // ----------------------------------------------------------- Correo: OTP
@@ -271,7 +283,7 @@ Deno.serve(async (req) => {
         await enviarBienvenida(sb, r.id, email, sub.full_name, ctx);
         await avisarLead(email, sub.full_name, "email", ctx);
       }
-      return responder({ ok: true });
+      return responder({ ok: true, nombre: sub.full_name, lead_token: await tokenDe(sb, r.id) });
     }
 
     return responder({ error: "Acción desconocida" }, 400);
