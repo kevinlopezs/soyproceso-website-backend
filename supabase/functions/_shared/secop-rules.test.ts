@@ -121,3 +121,44 @@ test("contrato de persona para un cargo no es apto", () => {
   assert.equal(evaluar(q).apto, true);
   assert.equal(aFila(q).categoria, "capacitacion");
 });
+
+test("talento humano: bienestar laboral para funcionarios es apto; bonos y eventos no", () => {
+  const p = con("Prestar servicios para la ejecución de las actividades del plan de bienestar laboral dirigido a los servidores públicos");
+  assert.equal(evaluar(p).apto, true);
+  assert.equal(aFila(p).categoria, "bienestar");
+  assert.equal(evaluar(con("Adquisición de bonos de bienestar social para los servidores públicos")).apto, false);
+  assert.equal(evaluar(con("Apoyar la realización del evento denominado noche de los mejores para los funcionarios en bienestar laboral")).apto, false);
+});
+
+test("liderazgo e inteligencia emocional para empleados es apto (formación)", () => {
+  const p = con("Capacitación a los empleados en liderazgo, trabajo en equipo e inteligencia emocional");
+  assert.equal(evaluar(p).apto, true);
+  assert.equal(aFila(p).categoria, "formacion");
+});
+
+test("entra por clase UNSPSC en categorías adicionales", () => {
+  const p = con("Ejecución del plan de bienestar de los funcionarios de la entidad", {
+    codigo_principal_de_categoria: "V1.72101500",
+    categorias_adicionales: "V1.80111504, V1.93141506",
+  });
+  assert.equal(evaluar(p).apto, true);
+});
+
+test("ofertasUnicas traduce el portafolio y quita repetidas", async () => {
+  const { ofertasUnicas } = await import("./secop-rules.ts");
+  const filas = ofertasUnicas(
+    [
+      { identificador_de_la_oferta: "CO1.RPL.1", id_del_proceso_de_compra: "CO1.BDOS.9", nombre_proveedor: "A SAS", valor_de_la_oferta: "100" },
+      { identificador_de_la_oferta: "CO1.RPL.1", id_del_proceso_de_compra: "CO1.BDOS.9", nombre_proveedor: "A SAS", valor_de_la_oferta: "100" },
+      { identificador_de_la_oferta: "CO1.RPL.2", id_del_proceso_de_compra: "CO1.BDOS.8", nombre_proveedor: "B" },
+    ],
+    new Map([["CO1.BDOS.9", "CO1.REQ.9"]]),
+  );
+  assert.equal(filas.length, 1);
+  assert.equal(filas[0].id_proceso, "CO1.REQ.9");
+  assert.equal(filas[0].valor, 100);
+});
+
+test("sin la clase UNSPSC, el mismo objeto no entra", () => {
+  assert.equal(evaluar(con("Ejecución del plan de bienestar de los funcionarios de la entidad")).apto, false);
+});

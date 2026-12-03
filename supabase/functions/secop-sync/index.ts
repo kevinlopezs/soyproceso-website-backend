@@ -8,7 +8,10 @@
 //      (Socrata recarga el dataset completo cada día, así que el cambio se detecta aquí.)
 //      Solo se reescriben las filas nuevas o que cambiaron.
 //      Lo que dejó de estar abierto y nadie sigue se borra: el panel solo muestra lo vigente.
-//   3. Lista los documentos de los procesos aptos y los guarda.
+//   1b. Competencia: procesos del mismo tema que ya culminaron (SECOP_HISTORIAL_DIAS) y sus ofertas
+//      (dataset "Ofertas por proceso"), para ver quién ofertó, a qué precio y quién ganó.
+//   3. Lista los documentos de los procesos aptos, seguidos y de competencia, y los guarda. Corre en
+//      TODAS las corridas: el dataset de documentos se recarga aparte del de procesos.
 //   4. Recordatorios: cierres de los procesos para ofertar e hitos del cronograma de los que
 //      seguimos (el cronograma lo captura el panel desde la ficha pública de SECOP II).
 //   5. Descarga documentos pendientes al bucket privado.
@@ -22,19 +25,27 @@ import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { ADMIN_EMAIL, esAdmin } from "../_shared/admin.ts";
 import {
   aFila,
+  DATASET_OFERTAS,
   diferencias,
-  ETIQUETAS_CAMPO,
   type Fila,
   filaCambio,
+  type OfertaSocrata,
+  ofertasUnicas,
   type ProcesoSocrata,
+  SELECT_OFERTAS,
   SELECT_PROCESOS,
+  whereCerrados,
   whereDescubrimiento,
 } from "../_shared/secop-rules.ts";
 import { consultar, estadoToken, listaIds, ultimaRecarga } from "../_shared/socrata.ts";
-import { type Aviso, escapar, notificar } from "../_shared/notify.ts";
+import { notificar } from "../_shared/notify.ts";
+import { armarAviso, avisoSimple, type EventoAviso } from "../_shared/licitaciones-email.ts";
 
 const DATASET_PROCESOS = "p6dx-8zbt";
+// Documentos: Socrata los parte por año de carga. El de 2026 trae lo cargado desde el 31-dic-2025;
+// los procesos publicados antes también se buscan en el de 2025.
 const DATASET_DOCUMENTOS = "dmgg-8hin";
+const DATASET_DOCUMENTOS_2025 = "h4m3-b4e2";
 const SEGUIMIENTO_ACTIVO = ["revisando", "ofertar", "ofertado"];
 // SECOP II bloquea descargas sin un navegador conocido.
 const UA_NAVEGADOR =
@@ -42,6 +53,7 @@ const UA_NAVEGADOR =
 
 const env = (k: string, def = "") => Deno.env.get(k) ?? def;
 const VENTANA_DIAS = Number(env("SECOP_VENTANA_DIAS", "45"));
+const HISTORIAL_DIAS = Number(env("SECOP_HISTORIAL_DIAS", "90"));
 const MAX_DESCARGAS = Number(env("SECOP_MAX_DESCARGAS", "6"));
 const MAX_MB = 25;
 const PANEL_URL = env("SECOP_PANEL_URL", "https://www.soyproceso.com/admin/dashboard");
@@ -58,100 +70,8 @@ async function autorizado(req: Request, db: SupabaseClient): Promise<Origen | nu
   return (await esAdmin(db, req.headers.get("Authorization"))) ? "panel" : null;
 }
 
-const cop = (n: number | null) =>
-  n === null ? "sin dato" : new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 0 }).format(n);
-
 const horaColombia = (iso: string) =>
   new Date(iso).toLocaleString("es-CO", { timeZone: "America/Bogota", dateStyle: "medium", timeStyle: "short" });
-
-function valorLegible(campo: string, v: string | null): string {
-  if (v === null || v === "") return "—";
-  if (["precio_base", "valor_adjudicado"].includes(campo)) return cop(Number(v));
-  if (campo === "adjudicado") return v === "true" ? "Sí" : "No";
-  if (campo === "fecha_ultima_publicacion" || campo === "fecha_recepcion_ofertas") return v.slice(0, 10);
-  return v;
-}
-
-interface EventoPendiente {
-  id: number;
-  id_proceso: string;
-  tipo: string;
-  campo: string | null;
-  valor_antes: string | null;
-  valor_ahora: string | null;
-  secop_procesos: Pick<Fila, "entidad" | "referencia" | "descripcion" | "precio_base" | "modalidad" | "ciudad" | "url" | "categoria"> & {
-    fecha_cierre: string | null;
-  };
-}
-
-function armarAviso(eventos: EventoPendiente[]): Aviso | null {
-  if (eventos.length === 0) return null;
-  const tg: string[] = ["<b>SECOP · Soy Proceso</b>"];
-  const html: string[] = [`<h2 style="color:#0f4c47;font-family:Arial,sans-serif">SECOP · Soy Proceso</h2>`];
-  const txt: string[] = ["SECOP · Soy Proceso"];
-  const enlace = (e: EventoPendiente) => e.secop_procesos.url ?? PANEL_URL;
-  const titulo = (e: EventoPendiente) =>
-    `${e.secop_procesos.entidad ?? "Entidad"}${e.secop_procesos.referencia ? ` (${e.secop_procesos.referencia})` : ""}`;
-
-  // Cada grupo: tipo de evento, título y cómo se escribe la línea de un evento.
-  const grupos: Array<{ tipo: string; etiqueta: string; titulo: string; emoji: string; linea: (e: EventoPendiente) => string }> = [
-    { tipo: "recordatorio_cierre", etiqueta: "Cierre", titulo: "Cierran pronto", emoji: "⏰", linea: (e) => `cierra ${e.valor_ahora ?? ""}` },
-    { tipo: "hito", etiqueta: "Hito", titulo: "Hitos del cronograma en las próximas 48 horas", emoji: "📅", linea: (e) => `${e.campo}: ${e.valor_ahora ?? ""}` },
-    { tipo: "cronograma", etiqueta: "Cronograma", titulo: "Cambios en el cronograma", emoji: "🗓️", linea: (e) => `${e.campo}: ${e.valor_antes ?? "—"} → ${e.valor_ahora ?? "—"}` },
-    {
-      tipo: "nuevo",
-      etiqueta: "Nuevo",
-      titulo: "Procesos nuevos aptos",
-      emoji: "🆕",
-      linea: (e) => {
-        const p = e.secop_procesos;
-        return `${(p.descripcion ?? "").slice(0, 160)} · ${cop(p.precio_base)} · ${p.modalidad ?? ""} · ${p.ciudad ?? ""}`;
-      },
-    },
-    {
-      tipo: "cambio",
-      etiqueta: "Cambio",
-      titulo: "Cambios en procesos",
-      emoji: "🔄",
-      linea: (e) => {
-        const campo = e.campo ?? "";
-        return `${ETIQUETAS_CAMPO[campo] ?? campo}: ${valorLegible(campo, e.valor_antes)} → ${valorLegible(campo, e.valor_ahora)}`;
-      },
-    },
-    { tipo: "documento", etiqueta: "Documento", titulo: "Documentos nuevos (adendas, respuestas, informes)", emoji: "📎", linea: (e) => e.valor_ahora ?? "" },
-  ];
-
-  for (const g of grupos) {
-    const del = eventos.filter((e) => e.tipo === g.tipo);
-    if (!del.length) continue;
-    tg.push("", `${g.emoji} <b>${g.titulo} (${del.length})</b>`);
-    html.push(`<h3>${g.titulo} (${del.length})</h3><ul>`);
-    txt.push("", `${g.titulo.toUpperCase()} (${del.length})`);
-    for (const e of del) {
-      const linea = g.linea(e);
-      tg.push(`• <a href="${enlace(e)}">${escapar(titulo(e))}</a>: ${escapar(linea)}`);
-      html.push(`<li><a href="${enlace(e)}"><b>${escapar(titulo(e))}</b></a>: ${escapar(linea)}</li>`);
-      txt.push(`- ${titulo(e)}: ${linea} ${enlace(e)}`);
-    }
-    html.push("</ul>");
-  }
-
-  tg.push("", `<a href="${PANEL_URL}">Abrir el panel</a>`);
-  html.push(`<p><a href="${PANEL_URL}">Abrir el panel de licitaciones</a></p>`);
-  txt.push("", `Panel: ${PANEL_URL}`);
-
-  // Asunto con prefijo fijo y el tipo de cada novedad, para filtrar en el correo.
-  const asuntoPartes = grupos
-    .map((g) => [g, eventos.filter((e) => e.tipo === g.tipo).length] as const)
-    .filter(([, n]) => n > 0)
-    .map(([g, n]) => `${g.etiqueta} (${n})`);
-  return {
-    asunto: `[SECOP] ${asuntoPartes.join(" · ")}`,
-    html: `<div style="font-family:Arial,sans-serif;font-size:14px;color:#111827">${html.join("\n")}</div>`,
-    telegram: tg.join("\n"),
-    texto: txt.join("\n"),
-  };
-}
 
 interface Resumen {
   leidos: number;
@@ -163,9 +83,13 @@ interface Resumen {
   socrataSinCambios: boolean;
   fuenteActualizada: number | null;
   retirados: number;
+  competencia: number;
+  ofertas: number;
 }
 
-// Pasos 1 a 3: Socrata → secop_procesos, secop_eventos y secop_documentos.
+type FilaSync = Fila & { es_competencia: boolean };
+
+// Pasos 1 y 2: Socrata → secop_procesos, secop_eventos y secop_ofertas.
 async function leerSocrata(
   db: SupabaseClient,
   r: Resumen,
@@ -173,7 +97,7 @@ async function leerSocrata(
   desde: string,
   marca: string,
 ) {
-  // 1. Procesos de la ventana + los que el equipo sigue fuera de ella.
+  // 1. Procesos abiertos de la ventana + los que el equipo sigue fuera de ella.
   const hoy = new Date(Date.now() - 5 * 3600e3).toISOString().slice(0, 10); // fecha en Colombia
   const crudos = await consultar<ProcesoSocrata>(DATASET_PROCESOS, {
     select: SELECT_PROCESOS,
@@ -191,18 +115,31 @@ async function leerSocrata(
       })),
     );
   }
+  // 1b. Competencia: lo que ya culminó en los últimos HISTORIAL_DIAS.
+  const desdeHistorial = new Date(Date.now() - HISTORIAL_DIAS * 864e5).toISOString().slice(0, 10);
+  const culminados = await consultar<ProcesoSocrata>(DATASET_PROCESOS, {
+    select: SELECT_PROCESOS,
+    where: whereCerrados(desdeHistorial, hoy),
+  });
+
   // Socrata repite filas de un mismo proceso: se queda la última por id.
-  const porId = new Map<string, Fila>();
-  for (const p of crudos) if (p.id_del_proceso) porId.set(p.id_del_proceso, aFila(p));
+  const porId = new Map<string, FilaSync>();
+  for (const p of crudos) if (p.id_del_proceso) porId.set(p.id_del_proceso, { ...aFila(p), es_competencia: false });
+  for (const p of culminados) {
+    if (!p.id_del_proceso || porId.has(p.id_del_proceso)) continue;
+    const f = aFila(p);
+    if (f.apto) porId.set(p.id_del_proceso, { ...f, es_competencia: true });
+  }
   r.leidos = porId.size;
   // Solo se guardan los aptos y los que el equipo sigue (aunque dejen de ser aptos): lo demás es ruido.
   const filas = [...porId.values()].filter((f) => f.apto || idsSeguidos.has(f.id_proceso));
-  const abiertos = new Set(filas.map((f) => f.id_proceso));
+  r.competencia = filas.filter((f) => f.es_competencia).length;
+  const vigentes = new Set(filas.map((f) => f.id_proceso));
 
   // 2. Comparar contra lo guardado.
   const { count } = await db.from("secop_procesos").select("id_proceso", { count: "exact", head: true });
   r.primeraCarga = (count ?? 0) === 0;
-  const guardados = new Map<string, Fila & { seguimiento: string; ficha_cerrada: boolean }>();
+  const guardados = new Map<string, FilaSync & { seguimiento: string; ficha_cerrada: boolean }>();
   for (const lote of trozos(filas.map((f) => f.id_proceso), 200)) {
     const { data, error } = await db.from("secop_procesos").select("*").in("id_proceso", lote);
     if (error) throw error;
@@ -217,13 +154,13 @@ async function leerSocrata(
     for (const a of data ?? []) yaAvisados.add(a.id_proceso);
   }
 
-  const porEscribir: Array<Fila & { ultima_sincronizacion: string }> = [];
+  const porEscribir: Array<FilaSync & { ultima_sincronizacion: string }> = [];
   for (const f of filas) {
     const antes = guardados.get(f.id_proceso);
     if (!antes) {
       porEscribir.push({ ...f, ultima_sincronizacion: marca });
-      // Un proceso se avisa como nuevo una sola vez en la vida.
-      if (f.apto && !yaAvisados.has(f.id_proceso)) {
+      // Un proceso se avisa como nuevo una sola vez en la vida; los culminados solo sirven de competencia.
+      if (f.apto && !f.es_competencia && !yaAvisados.has(f.id_proceso)) {
         r.nuevos++;
         // En la primera carga no se avisa proceso por proceso.
         eventos.push({ id_proceso: f.id_proceso, tipo: "nuevo", notificado: r.primeraCarga, leido: r.primeraCarga });
@@ -244,9 +181,9 @@ async function leerSocrata(
     if (error) throw error;
   }
 
-  // Limpieza: lo que ya no está abierto y el equipo no sigue (nuevo o descartado) sale del panel.
-  // Si Socrata no devolvió nada (falla o recarga a medias) no se borra nada.
-  if (abiertos.size > 0) {
+  // Limpieza: lo que ya no está abierto ni en la ventana de competencia, y el equipo no sigue
+  // (nuevo o descartado), sale del panel. Si Socrata no devolvió nada (falla o recarga a medias) no se borra nada.
+  if (vigentes.size > 0) {
     // Paginado: Supabase devuelve como máximo 1000 filas por consulta.
     const candidatos: string[] = [];
     for (let desdeFila = 0; ; desdeFila += 1000) {
@@ -260,7 +197,7 @@ async function leerSocrata(
       candidatos.push(...(data ?? []).map((c) => c.id_proceso as string));
       if ((data ?? []).length < 1000) break;
     }
-    const cerrados = candidatos.filter((id) => !abiertos.has(id));
+    const cerrados = candidatos.filter((id) => !vigentes.has(id));
     for (const lote of trozos(cerrados, 200)) {
       const { error } = await db.from("secop_procesos").delete().in("id_proceso", lote);
       if (error) throw error;
@@ -268,33 +205,63 @@ async function leerSocrata(
     r.retirados = cerrados.length;
   }
 
-  // 3. Documentos de los procesos aptos recientes o en seguimiento.
-  const { data: conDocs } = await db
-    .from("secop_procesos")
-    .select("id_proceso, id_portafolio, seguimiento, ficha_cerrada")
-    .eq("apto", true)
-    .neq("seguimiento", "descartado")
-    .not("id_portafolio", "is", null)
-    .or(`seguimiento.in.(${SEGUIMIENTO_ACTIVO.join(",")}),fecha_publicacion.gte.${desde}`);
-  const procesoDePortafolio = new Map(
-    (conDocs ?? [])
-      .filter((p) => !(p.ficha_cerrada && p.seguimiento === "nuevo"))
-      .map((p) => [p.id_portafolio as string, p.id_proceso as string]),
+  // Ofertas publicadas (salen tras el cierre, con 2 a 3 días de retraso) de los culminados y los seguidos.
+  const conOfertas = new Map(
+    filas
+      .filter((f) => f.id_portafolio && (f.es_competencia || idsSeguidos.has(f.id_proceso)))
+      .map((f) => [f.id_portafolio as string, f.id_proceso]),
   );
-  const seguidosConDocs = new Set(
-    (conDocs ?? []).filter((p) => SEGUIMIENTO_ACTIVO.includes(p.seguimiento)).map((p) => p.id_proceso as string),
-  );
-  const docsRemotos: Array<Record<string, any>> = [];
-  for (const lote of trozos([...procesoDePortafolio.keys()], 80)) {
-    docsRemotos.push(
-      ...(await consultar<Record<string, any>>(DATASET_DOCUMENTOS, {
-        select: "id_documento,proceso,nombre_archivo,extensi_n,tamanno_archivo,fecha_carga,url_descarga_documento",
-        where: `proceso in (${listaIds(lote)})`,
+  const ofertas: OfertaSocrata[] = [];
+  for (const lote of trozos([...conOfertas.keys()], 80)) {
+    ofertas.push(
+      ...(await consultar<OfertaSocrata>(DATASET_OFERTAS, {
+        select: SELECT_OFERTAS,
+        where: `id_del_proceso_de_compra in (${listaIds(lote)})`,
+        // Ordenar por :id (lo normal) tarda ~100 s en este dataset; por estas columnas, ~4 s.
+        order: "id_del_proceso_de_compra,identificador_de_la_oferta",
       })),
     );
   }
+  const filasOfertas = ofertasUnicas(ofertas, conOfertas);
+  for (const lote of trozos(filasOfertas, 500)) {
+    const { error } = await db.from("secop_ofertas").upsert(lote, { onConflict: "id_proceso,identificador_oferta" });
+    if (error) throw error;
+  }
+  r.ofertas = filasOfertas.length;
+  if (conOfertas.size) {
+    for (const lote of trozos([...conOfertas.values()], 200)) {
+      await db.from("secop_procesos").update({ ofertas_sincronizadas_at: marca }).in("id_proceso", lote);
+    }
+  }
+}
+
+// Paso 3: documentos publicados en datos abiertos. Va en todas las corridas, aunque el dataset de
+// procesos no haya cambiado: el de documentos se recarga aparte y con 1 a 3 días de retraso.
+async function leerDocumentos(db: SupabaseClient, r: Resumen, eventos: Array<Record<string, unknown>>, desde: string) {
+  const { data: conDocs, error } = await db
+    .from("secop_procesos")
+    .select("id_proceso, id_portafolio, seguimiento, ficha_cerrada, es_competencia, fecha_publicacion")
+    .eq("apto", true)
+    .neq("seguimiento", "descartado")
+    .not("id_portafolio", "is", null)
+    .or(`seguimiento.in.(${SEGUIMIENTO_ACTIVO.join(",")}),fecha_publicacion.gte.${desde},es_competencia.eq.true`);
+  if (error) throw error;
+  const elegibles = (conDocs ?? []).filter((p) => p.es_competencia || !(p.ficha_cerrada && p.seguimiento === "nuevo"));
+  const procesoDePortafolio = new Map(elegibles.map((p) => [p.id_portafolio as string, p.id_proceso as string]));
+  const seguidosConDocs = new Set(elegibles.filter((p) => SEGUIMIENTO_ACTIVO.includes(p.seguimiento)).map((p) => p.id_proceso as string));
+  const antiguos = elegibles.filter((p) => p.fecha_publicacion && p.fecha_publicacion < "2026-01-01").map((p) => p.id_portafolio as string);
+
+  const select = "id_documento,proceso,nombre_archivo,extensi_n,tamanno_archivo,fecha_carga,url_descarga_documento";
+  const docsRemotos: Array<Record<string, any>> = [];
+  for (const [dataset, ids] of [[DATASET_DOCUMENTOS, [...procesoDePortafolio.keys()]], [DATASET_DOCUMENTOS_2025, antiguos]] as Array<[string, string[]]>) {
+    for (const lote of trozos(ids, 80)) {
+      docsRemotos.push(...(await consultar<Record<string, any>>(dataset, { select, where: `proceso in (${listaIds(lote)})` })));
+    }
+  }
+  // Socrata puede repetir un documento: uno por id.
+  const unicos = [...new Map(docsRemotos.map((d) => [d.id_documento as string, d])).values()];
   const guardadosDocs = new Map<string, { origen: string }>();
-  for (const lote of trozos(docsRemotos.map((d) => d.id_documento as string), 300)) {
+  for (const lote of trozos(unicos.map((d) => d.id_documento as string), 300)) {
     const { data } = await db.from("secop_documentos").select("id_documento, origen").in("id_documento", lote);
     for (const d of data ?? []) guardadosDocs.set(d.id_documento, d);
   }
@@ -307,13 +274,13 @@ async function leerSocrata(
     fecha_carga: d.fecha_carga ?? null,
     url_origen: d.url_descarga_documento?.url ?? null,
   });
-  const docsNuevos = docsRemotos.filter((d) => !guardadosDocs.has(d.id_documento)).map(aFilaDoc);
+  const docsNuevos = unicos.filter((d) => !guardadosDocs.has(d.id_documento) && procesoDePortafolio.has(d.proceso)).map(aFilaDoc);
   for (const lote of trozos(docsNuevos, 500)) {
-    const { error } = await db.from("secop_documentos").insert(lote);
+    const { error } = await db.from("secop_documentos").upsert(lote, { onConflict: "id_documento", ignoreDuplicates: true });
     if (error) throw error;
   }
   // Los que el panel capturó de la ficha antes que Socrata se completan con extensión, tamaño y fecha.
-  const docsCompletar = docsRemotos.filter((d) => guardadosDocs.get(d.id_documento)?.origen === "portal").map(aFilaDoc);
+  const docsCompletar = unicos.filter((d) => guardadosDocs.get(d.id_documento)?.origen === "portal").map(aFilaDoc);
   for (const d of docsCompletar) {
     await db
       .from("secop_documentos")
@@ -373,14 +340,14 @@ async function recordatorios(db: SupabaseClient, eventos: Array<Record<string, u
 async function descargar(db: SupabaseClient, limite: number, idProceso?: string): Promise<number> {
   let q = db
     .from("secop_documentos")
-    .select("id_documento, id_proceso, nombre, tamano, url_origen, secop_procesos!inner(seguimiento, apto, ficha_cerrada)")
+    .select("id_documento, id_proceso, nombre, tamano, url_origen, secop_procesos!inner(seguimiento, apto, ficha_cerrada, es_competencia)")
     .is("storage_path", null)
     .is("error_descarga", null)
     .order("creado", { ascending: true })
     .limit(idProceso ? limite : limite * 5);
   q = idProceso
     ? q.eq("id_proceso", idProceso)
-    : q.eq("secop_procesos.apto", true).neq("secop_procesos.seguimiento", "descartado");
+    : q.eq("secop_procesos.apto", true).eq("secop_procesos.es_competencia", false).neq("secop_procesos.seguimiento", "descartado");
   const { data: candidatos } = await q;
   // Lo que la ficha mostró cerrado y nadie sigue no gasta descargas.
   const pendientes = (candidatos ?? [])
@@ -439,6 +406,8 @@ async function sincronizar(db: SupabaseClient, origen: Origen): Promise<Resumen 
     socrataSinCambios: false,
     fuenteActualizada: null,
     retirados: 0,
+    competencia: 0,
+    ofertas: 0,
   };
   const ahora = new Date();
   const desde = new Date(ahora.getTime() - VENTANA_DIAS * 864e5).toISOString().slice(0, 10);
@@ -459,6 +428,8 @@ async function sincronizar(db: SupabaseClient, origen: Origen): Promise<Resumen 
     origen === "cron" && r.fuenteActualizada !== null && anterior?.fuente_actualizada === r.fuenteActualizada;
 
   if (!r.socrataSinCambios) await leerSocrata(db, r, eventos, desde, ahora.toISOString());
+  await leerDocumentos(db, r, eventos, desde);
+  await db.rpc("secop_recalcular_competencia");
   await recordatorios(db, eventos, ahora);
 
   for (const lote of trozos(eventos, 500)) {
@@ -478,13 +449,13 @@ async function sincronizar(db: SupabaseClient, origen: Origen): Promise<Resumen 
   const { data: porAvisar, error: errAvisos } = await db
     .from("secop_eventos")
     .select(
-      "id, id_proceso, tipo, campo, valor_antes, valor_ahora, secop_procesos!inner(entidad, referencia, descripcion, precio_base, modalidad, ciudad, url, categoria, fecha_cierre)",
+      "id, id_proceso, tipo, campo, valor_antes, valor_ahora, secop_procesos!inner(entidad, referencia, nombre, descripcion, precio_base, modalidad, ciudad, url, categoria, fecha_cierre, fecha_recepcion_ofertas)",
     )
     .eq("notificado", false)
     .order("creado", { ascending: true })
     .limit(300);
   if (errAvisos) throw errAvisos;
-  const aviso = armarAviso((porAvisar ?? []) as unknown as EventoPendiente[]);
+  const aviso = armarAviso((porAvisar ?? []) as unknown as EventoAviso[], PANEL_URL);
   let erroresAviso: string[] = [];
   if (aviso) {
     erroresAviso = await notificar({ ...aviso, para: [ADMIN_EMAIL] }); // solo al admin
@@ -495,10 +466,11 @@ async function sincronizar(db: SupabaseClient, origen: Origen): Promise<Resumen 
   } else if (r.primeraCarga) {
     erroresAviso = await notificar({
       para: [ADMIN_EMAIL], // solo al admin
-      asunto: "SECOP: monitor activado",
-      telegram: `<b>SECOP · Soy Proceso</b>\nMonitor activado: ${r.nuevos} procesos aptos cargados de los últimos ${VENTANA_DIAS} días.\n<a href="${PANEL_URL}">Ver en el panel</a>`,
-      html: `<p>Monitor activado: ${r.nuevos} procesos aptos cargados de los últimos ${VENTANA_DIAS} días.</p><p><a href="${PANEL_URL}">Ver en el panel</a></p>`,
-      texto: `Monitor activado: ${r.nuevos} procesos aptos cargados. ${PANEL_URL}`,
+      ...avisoSimple(
+        "SECOP: monitor activado",
+        `Monitor activado: ${r.nuevos} procesos abiertos y ${r.competencia} culminados (competencia) cargados.`,
+        PANEL_URL,
+      ),
     });
   }
   return { ...r, erroresAviso, socrataToken: estadoToken.valor };

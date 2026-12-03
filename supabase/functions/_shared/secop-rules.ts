@@ -9,6 +9,8 @@ export type Categoria =
   | "pap"
   | "clima"
   | "capacitacion"
+  | "bienestar"
+  | "formacion"
   | "otro";
 
 export interface ProcesoSocrata {
@@ -40,6 +42,8 @@ export interface ProcesoSocrata {
   fecha_de_apertura_de_respuesta?: string;
   tipo_de_contrato?: string;
   codigo_principal_de_categoria?: string;
+  categorias_adicionales?: string;
+  codigoproveedor?: string;
 }
 
 // Columnas que se piden a Socrata (28 de 52): menos datos por página y respuestas más rápidas.
@@ -72,6 +76,7 @@ export const SELECT_PROCESOS = [
   "urlproceso",
   "tipo_de_contrato",
   "codigo_principal_de_categoria",
+  "categorias_adicionales",
 ].join(",");
 
 // Modalidades en las que Soy Proceso compite hoy: mínima cuantía (sin RUP, gana el menor precio
@@ -98,35 +103,81 @@ export const PALABRAS_CLAVE = [
   "PRIMEROS AUXILIOS PSICOL",
   "CLIMA LABORAL",
   "CLIMA ORGANIZACIONAL",
+  // Talento humano: lo que Soy Proceso ya ofrece (bienestar, salud mental, formación de líderes y
+  // gestión del cambio). Sin el filtro de trabajadores y las exclusiones de abajo traerían ruido.
+  "BIENESTAR LABORAL",
+  "PROGRAMA DE BIENESTAR",
+  "SALUD MENTAL",
+  "INTELIGENCIA EMOCIONAL",
+  "GESTION DEL CAMBIO",
+  "GESTIÓN DEL CAMBIO",
+  "MANEJO DEL ESTRES",
+  "MANEJO DEL ESTRÉS",
+  "RESOLUCION DE CONFLICTOS",
+  "RESOLUCIÓN DE CONFLICTOS",
+  "LIDERAZGO",
+  "TRABAJO EN EQUIPO",
+  "DESVINCULACION ASISTIDA",
+  "DESVINCULACIÓN ASISTIDA",
+  "PREPENSIONADOS",
 ];
 
-// Códigos UNSPSC (código principal en SECOP) que más usan las entidades para estos servicios.
-// Un proceso con uno de estos códigos entra aunque no diga "psicosocial", siempre que el objeto
-// trate de riesgo laboral o bienestar de los trabajadores.
-export const CODIGOS_UNSPSC = [
-  "85121608", // Servicios médicos de doctores especialistas
-  "80111500", // Desarrollo de recursos humanos
-  "80111504",
-  "93141808", // Servicios comunitarios y sociales: empleo
-  "85122201", // Evaluación y valoración de salud individual
-  "80101500", // Asesoría de gestión
-  "80101511",
-  "86132001", // Educación y capacitación en administración (Res. 3461)
-];
+// Clases UNSPSC (6 primeros dígitos) que usan las entidades para estos servicios. Se buscan en el
+// código principal y en las categorías adicionales del proceso. Un proceso entra por código aunque no
+// diga "psicosocial", siempre que el objeto trate de riesgo laboral, bienestar o talento humano.
+// Fuente: códigos de los procesos aptos de mayo a diciembre de 2026 en SECOP II (datos abiertos).
+export const CLASES_UNSPSC: Record<string, string> = {
+  "851216": "Servicios de psicología y salud mental",
+  "851222": "Evaluación y valoración de la salud individual",
+  "801115": "Desarrollo de recursos humanos",
+  "801116": "Servicios de personal temporal",
+  "801117": "Reclutamiento y selección de personal",
+  "801015": "Asesoría de gestión empresarial",
+  "931415": "Servicios de bienestar y desarrollo social",
+  "931418": "Servicios de empleo",
+  "861017": "Formación vocacional no científica",
+  "861018": "Formación vocacional profesional",
+  "861320": "Educación y capacitación en administración",
+};
+export const CODIGOS_UNSPSC = Object.keys(CLASES_UNSPSC);
 
 // Palabras que debe tener el objeto de un proceso que entra solo por código UNSPSC.
-const PALABRAS_TEMA_CODIGO = ["RIESGO", "BATER", "INTRALABORAL", "SALUD MENTAL", "BIENESTAR", "SEGURIDAD Y SALUD", "SST"];
+const PALABRAS_TEMA_CODIGO = [
+  "RIESGO PSICOSOCIAL",
+  "BATER",
+  "INTRALABORAL",
+  "SALUD MENTAL",
+  "BIENESTAR",
+  "SEGURIDAD Y SALUD",
+  "SST",
+  "CLIMA",
+  "CONVIVENCIA",
+  "LIDERAZGO",
+  "TALENTO HUMANO",
+];
 
-const RE_TEMA_CODIGO = /RIESGO PSICOSOCIAL|FACTORES PSICOSOCIALES|BATER[ÍI]A|INTRALABORAL|SALUD MENTAL|BIENESTAR LABORAL|CONVIVENCIA|ACOSO LABORAL|CLIMA (LABORAL|ORGANIZACIONAL)/;
+const RE_TEMA_CODIGO =
+  /RIESGO PSICOSOCIAL|FACTORES PSICOSOCIALES|BATER[ÍI]A|INTRALABORAL|SALUD MENTAL|BIENESTAR (LABORAL|SOCIAL)|PROGRAMA DE BIENESTAR|PLAN DE BIENESTAR|CONVIVENCIA|ACOSO LABORAL|CLIMA (LABORAL|ORGANIZACIONAL)|LIDERAZGO|INTELIGENCIA EMOCIONAL|GESTI[ÓO]N DEL CAMBIO/;
 
 export const codigoUnspsc = (p: ProcesoSocrata) => p.codigo_principal_de_categoria?.replace(/^V\d+\./, "") ?? null;
 
-const RE_PSICO =
-  /PSICOSOCIAL|CONVIVENCIA LABORAL|COMIT[ÉE] DE CONVIVENCIA|ACOSO LABORAL|COMUNICACI[ÓO]N ASERTIVA|PRIMEROS AUXILIOS PSICOL|CLIMA (LABORAL|ORGANIZACIONAL)/;
+/** Clases UNSPSC del proceso (principal y adicionales) que están en la lista. */
+export function clasesCoincidentes(p: ProcesoSocrata): string[] {
+  const todos = [codigoUnspsc(p) ?? "", ...(p.categorias_adicionales ?? "").split(/[,;\s]+/).map((c) => c.replace(/^V\d+\.?/, ""))];
+  return [...new Set(todos.map((c) => c.slice(0, 6)).filter((c) => c in CLASES_UNSPSC))];
+}
+
+const RE_TALENTO =
+  /BIENESTAR LABORAL|PROGRAMA DE BIENESTAR|SALUD MENTAL|INTELIGENCIA EMOCIONAL|GESTI[ÓO]N DEL CAMBIO|MANEJO DEL ESTR[ÉE]S|RESOLUCI[ÓO]N DE CONFLICTOS|LIDERAZGO|TRABAJO EN EQUIPO|DESVINCULACI[ÓO]N ASISTIDA|PREPENSIONADOS/;
+
+const RE_PSICO = new RegExp(
+  /PSICOSOCIAL|CONVIVENCIA LABORAL|COMIT[ÉE] DE CONVIVENCIA|ACOSO LABORAL|COMUNICACI[ÓO]N ASERTIVA|PRIMEROS AUXILIOS PSICOL|CLIMA (LABORAL|ORGANIZACIONAL)/.source + "|" + RE_TALENTO.source,
+);
 
 // Tema de salud psicosocial en el trabajo (no atención psicosocial a comunidades).
-const RE_TEMA_LABORAL =
-  /RIESGO PSICOSOCIAL|FACTORES PSICOSOCIALES|BATER[ÍI]A|INTRALABORAL|CONVIVENCIA LABORAL|COMIT[ÉE] DE CONVIVENCIA|ACOSO LABORAL|COMUNICACI[ÓO]N ASERTIVA|CLIMA (LABORAL|ORGANIZACIONAL)|PRIMEROS AUXILIOS PSICOL/;
+const RE_TEMA_LABORAL = new RegExp(
+  /RIESGO PSICOSOCIAL|FACTORES PSICOSOCIALES|BATER[ÍI]A|INTRALABORAL|CONVIVENCIA LABORAL|COMIT[ÉE] DE CONVIVENCIA|ACOSO LABORAL|COMUNICACI[ÓO]N ASERTIVA|CLIMA (LABORAL|ORGANIZACIONAL)|PRIMEROS AUXILIOS PSICOL/.source + "|" + RE_TALENTO.source,
+);
 
 // Dirigido a trabajadores de la entidad.
 const RE_TRABAJADORES =
@@ -136,10 +187,11 @@ const RE_TRABAJADORES =
 const EXCLUSIONES: Array<[RegExp, string]> = [
   [/EX[ÁA]MEN(ES)? (M[ÉE]DIC|OCUPACIONAL)|EVALUACI[OÓ]N(ES)? M[ÉE]DICA|M[ÉE]DIC[OA]S? OCUPACIONAL|SERVICIOS M[ÉE]DICOS/, "Incluye exámenes médicos (requiere IPS)"],
   [/LOG[ÍI]STIC|OPERADOR LOG|TURISMO|RECREA|RECREODEPORT|ACONDICIONAMIENTO F[ÍI]SICO|JORNADA DE INTEGRACI|TRABAJO EN ALTURAS/, "Es logística, recreación u otra capacitación"],
-  [/ADQUISICI[OÓ]N DE ELEMENTOS|ELEMENTOS DE|DOTACI[OÓ]N|SUMINISTRO DE (ELEMENTOS|INSUMOS)|OBSEQUIOS|MULTISENSORIAL|IMPRESI[OÓ]N/, "Es compra de bienes"],
+  [/ADQUISICI[OÓ]N DE ELEMENTOS|ELEMENTOS DE|DOTACI[OÓ]N|SUMINISTROS? DE (ELEMENTOS|INSUMOS|BIENES)|OBSEQUIOS|MULTISENSORIAL|IMPRESI[OÓ]N|BONOS|CATERING|ALIMENTACI[OÓ]N|REFRIGERIOS?|COMPRA DE PAQUETES|ANCHETAS/, "Es compra de bienes"],
+  [/\bEVENTO DENOMINADO|NOCHE DE LOS MEJORES|FIESTA|CELEBRACI[OÓ]N DE|D[ÍI]A DE LA FAMILIA|INTEGRACI[OÓ]N DE FIN DE A[ÑN]O/, "Es un evento o celebración"],
   [/DISCAPACIDAD PSICOSOCIAL|ACOGIMIENTO|INTERNADO|PAPSIVI/, "Es atención social, no laboral"],
   [
-    /TRABAJADOR INDEPENDIENTE|SERVICIOS PERSONALES|SERVICIOS (PROFESIONALES|ASISTENCIALES) (Y DE APOYO A LA GESTI[OÓ]N )?COMO|EN EL ROL DE|PROFESIONAL DE APOYO|EN SU CALIDAD DE|COMO PSIC[OÓ]LOG[OA]/,
+    /TRABAJADOR INDEPENDIENTE|SERVICIOS PERSONALES|CONTRATACI[OÓ]N DE UN PROFESIONAL|SERVICIOS PROFESIONALES PARA APOYAR|PSIC[OÓ]LOGO ESPECIALIZADO|SERVICIOS (PROFESIONALES|ASISTENCIALES) (Y DE APOYO A LA GESTI[OÓ]N )?COMO|EN EL ROL DE|PROFESIONAL DE APOYO|EN SU CALIDAD DE|COMO PSIC[OÓ]LOG[OA]/,
     "Es contrato de una persona para un cargo, no un servicio de empresa",
   ],
   [/ESTUDIANTES|COMUNIDAD(ES)? EDUCATIVA|V[ÍI]CTIMAS|POBLACI[OÓ]N VULNERABLE|PRIMERA INFANCIA|ADULTOS? MAYOR|L[ÍI]DERES COMUNITARIOS/, "Dirigido a población, no a trabajadores"],
@@ -159,12 +211,14 @@ export function categoria(p: ProcesoSocrata): Categoria {
   if (/CAPACIT/.test(t) && /SALUD MENTAL|PSICOSOCIAL/.test(t)) return "capacitacion";
   if (/CLIMA (LABORAL|ORGANIZACIONAL)/.test(t)) return "clima";
   if (/PSICOSOCIAL/.test(t) && /INTERVENCI|PROGRAMA|GESTI[OÓ]N|PLAN DE/.test(t)) return "intervencion";
+  if (/BIENESTAR|SALUD MENTAL|MANEJO DEL ESTR[ÉE]S|PREPENSIONADOS|DESVINCULACI[ÓO]N ASISTIDA/.test(t)) return "bienestar";
+  if (/LIDERAZGO|INTELIGENCIA EMOCIONAL|GESTI[ÓO]N DEL CAMBIO|TRABAJO EN EQUIPO|RESOLUCI[ÓO]N DE CONFLICTOS/.test(t)) return "formacion";
   return "otro";
 }
 
 export function evaluar(p: ProcesoSocrata): { apto: boolean; motivo: string | null } {
   const t = texto(p);
-  const porCodigo = CODIGOS_UNSPSC.includes(codigoUnspsc(p) ?? "") && RE_TEMA_CODIGO.test(t);
+  const porCodigo = clasesCoincidentes(p).length > 0 && RE_TEMA_CODIGO.test(t);
   if (!RE_PSICO.test(t) && !porCodigo) return { apto: false, motivo: "No es un tema psicosocial" };
   if (p.modalidad_de_contratacion && !MODALIDADES.includes(p.modalidad_de_contratacion)) {
     return { apto: false, motivo: `Modalidad ${p.modalidad_de_contratacion}` };
@@ -283,19 +337,94 @@ export function diferencias(antes: Partial<Fila>, ahora: Fila) {
 // contrato ya firmado. Sin fecha de cierre, un proceso solo cuenta como abierto estos días.
 export const DIAS_ABIERTO_SIN_CIERRE = 15;
 
-export function whereDescubrimiento(desde: string, hoy: string): string {
-  const limiteSinCierre = new Date(Date.parse(`${hoy}T00:00:00Z`) - DIAS_ABIERTO_SIN_CIERRE * 864e5).toISOString().slice(0, 10);
+const lista = (xs: string[]) => xs.map((x) => `'${x}'`).join(",");
+
+/** Tema (palabras clave o clase UNSPSC con palabra del tema) y modalidades donde competimos. */
+function filtroTema(): string {
   const temas = PALABRAS_CLAVE.map(
     (k) => `upper(descripci_n_del_procedimiento) like '%${k}%' OR upper(nombre_del_procedimiento) like '%${k}%'`,
   ).join(" OR ");
-  const modalidades = MODALIDADES.map((m) => `'${m}'`).join(",");
-  const codigos = CODIGOS_UNSPSC.map((c) => `'V1.${c}'`).join(",");
+  const clases = CODIGOS_UNSPSC.flatMap((c) => [
+    `starts_with(codigo_principal_de_categoria,'V1.${c}')`,
+    `categorias_adicionales like '%V1${c}%'`,
+  ]).join(" OR ");
   const temaCodigo = PALABRAS_TEMA_CODIGO.map((k) => `upper(descripci_n_del_procedimiento) like '%${k}%'`).join(" OR ");
-  const estados = ESTADOS_ABIERTOS.map((e) => `'${e}'`).join(",");
+  return `modalidad_de_contratacion in (${lista(MODALIDADES)}) AND ((${temas}) OR ((${clases}) AND (${temaCodigo})))`;
+}
+
+export function whereDescubrimiento(desde: string, hoy: string): string {
+  const limiteSinCierre = new Date(Date.parse(`${hoy}T00:00:00Z`) - DIAS_ABIERTO_SIN_CIERRE * 864e5).toISOString().slice(0, 10);
   // Solo abiertos: estado abierto, sin proveedor ya escogido (en régimen especial muchas entidades
   // publican como "Publicado" contratos directos que ya tienen contratista) y cierre de hoy en
   // adelante; sin cierre, publicado hace pocos días.
-  return `fecha_de_publicacion_del >= '${desde}T00:00:00.000' AND modalidad_de_contratacion in (${modalidades}) AND estado_del_procedimiento in (${estados}) AND (codigoproveedor IS NULL OR codigoproveedor = 'No Definido') AND (fecha_de_recepcion_de >= '${hoy}T00:00:00.000' OR (fecha_de_recepcion_de IS NULL AND fecha_de_publicacion_del >= '${limiteSinCierre}T00:00:00.000')) AND ((${temas}) OR (codigo_principal_de_categoria in (${codigos}) AND (${temaCodigo})))`;
+  return [
+    `fecha_de_publicacion_del >= '${desde}T00:00:00.000'`,
+    `estado_del_procedimiento in (${lista(ESTADOS_ABIERTOS)})`,
+    `(codigoproveedor IS NULL OR codigoproveedor = 'No Definido')`,
+    `(fecha_de_recepcion_de >= '${hoy}T00:00:00.000' OR (fecha_de_recepcion_de IS NULL AND fecha_de_publicacion_del >= '${limiteSinCierre}T00:00:00.000'))`,
+    filtroTema(),
+  ].join(" AND ");
+}
+
+// Competencia: procesos del mismo tema que ya culminaron (adjudicados o con ofertas recibidas)
+// entre `desde` y `hoy`, para ver quién ofertó, a qué precio y quién ganó.
+export const ESTADOS_CULMINADOS = ["Seleccionado", "Adjudicado", "Evaluación", "Cerrado", "Celebrado", "Terminado"];
+
+export function whereCerrados(desde: string, hoy: string): string {
+  return [
+    `fecha_de_publicacion_del >= '${desde}T00:00:00.000'`,
+    `fecha_de_publicacion_del < '${hoy}T23:59:59.999'`,
+    `(adjudicado = 'Si' OR estado_del_procedimiento in (${lista(ESTADOS_CULMINADOS)}) OR (fecha_de_recepcion_de IS NOT NULL AND fecha_de_recepcion_de < '${hoy}T00:00:00.000'))`,
+    `estado_del_procedimiento not in ('Cancelado','Borrador','Descartado')`,
+    filtroTema(),
+  ].join(" AND ");
+}
+
+// ── Ofertas por proceso (wi7w-2nvm): quién ofertó y por cuánto ───────────────────────────────
+export const DATASET_OFERTAS = "wi7w-2nvm";
+export const SELECT_OFERTAS = [
+  "identificador_de_la_oferta",
+  "referencia_de_la_oferta",
+  "nombre_proveedor",
+  "nit_del_proveedor",
+  "c_digo_proveedor",
+  "valor_de_la_oferta",
+  "moneda",
+  "fecha_de_registro",
+  "id_del_proceso_de_compra",
+].join(",");
+
+export interface OfertaSocrata {
+  identificador_de_la_oferta?: string;
+  referencia_de_la_oferta?: string;
+  nombre_proveedor?: string;
+  nit_del_proveedor?: string;
+  c_digo_proveedor?: string;
+  valor_de_la_oferta?: string;
+  moneda?: string;
+  fecha_de_registro?: string;
+  id_del_proceso_de_compra?: string;
+}
+
+/** Filas para secop_ofertas: una por oferta (Socrata repite filas), con el proceso traducido del portafolio. */
+export function ofertasUnicas(ofertas: OfertaSocrata[], procesoDePortafolio: Map<string, string>) {
+  const porId = new Map<string, Record<string, unknown>>();
+  for (const o of ofertas) {
+    const idProceso = o.id_del_proceso_de_compra ? procesoDePortafolio.get(o.id_del_proceso_de_compra) : undefined;
+    if (!idProceso || !o.identificador_de_la_oferta) continue;
+    porId.set(`${idProceso}|${o.identificador_de_la_oferta}`, {
+      id_proceso: idProceso,
+      identificador_oferta: o.identificador_de_la_oferta,
+      referencia_oferta: o.referencia_de_la_oferta ?? null,
+      proveedor: o.nombre_proveedor ?? null,
+      nit_proveedor: sinDefinir(o.nit_del_proveedor),
+      codigo_proveedor: sinDefinir(o.c_digo_proveedor),
+      valor: num(o.valor_de_la_oferta),
+      moneda: o.moneda ?? null,
+      fecha_registro: fechaColombia(o.fecha_de_registro),
+    });
+  }
+  return [...porId.values()];
 }
 
 export const ETIQUETAS_CAMPO: Record<string, string> = {

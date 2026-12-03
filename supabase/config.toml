@@ -71,3 +71,6 @@ enabled = true
 
 [analytics]
 enabled = true
+# Análisis con IA de los documentos de una licitación. Autoriza por sesión de admin.
+[functions.secop-analizar]
+verify_jwt = false
