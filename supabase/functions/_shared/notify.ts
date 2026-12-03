@@ -58,6 +58,23 @@ export async function enviarCorreo(aviso: Aviso): Promise<string | null> {
   const para = aviso.para?.length
     ? aviso.para
     : (env("SECOP_EMAIL_TO") || desde).split(",").map((s) => s.trim()).filter(Boolean);
+  // Staging/local: LOCAL_SMTP="host:puerto" manda a un Mailpit sin autenticación (para revisar el HTML).
+  const local = env("LOCAL_SMTP");
+  if (local) {
+    const [h, p] = local.split(":");
+    try {
+      await nodemailer.createTransport({ host: h, port: Number(p || 1025), secure: false, ignoreTLS: true }).sendMail({
+        from: `${aviso.remitente ?? "Licitaciones Soy Proceso"} <${desde || "licitaciones@soyproceso.com"}>`,
+        to: para.length ? para.join(", ") : "soyprocesoc@gmail.com",
+        subject: aviso.asunto,
+        html: aviso.html,
+        text: aviso.texto,
+      });
+      return null;
+    } catch (e) {
+      return `Correo local falló: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
   if (!host || !user || !pass || !desde || para.length === 0) {
     return "Correo sin configurar (AWS_SES_SMTP_ENDPOINT / AWS_SMTP_USER_NAME / AWS_SMTP_PASSWORD / AWS_SES_SENDER_EMAIL)";
   }
@@ -78,6 +95,8 @@ export async function enviarCorreo(aviso: Aviso): Promise<string | null> {
 
 // Envía por ambos canales; devuelve los errores (vacío si todo salió bien).
 export async function notificar(aviso: Aviso): Promise<string[]> {
-  const errores = await Promise.all([enviarTelegram(aviso.telegram), enviarCorreo(aviso)]);
+  // En staging (LOCAL_SMTP) no se escribe al Telegram real.
+  const telegram = env("LOCAL_SMTP") ? Promise.resolve(null) : enviarTelegram(aviso.telegram);
+  const errores = await Promise.all([telegram, enviarCorreo(aviso)]);
   return errores.filter((e): e is string => e !== null);
 }

@@ -4,3 +4,6 @@ supabase/.temp/
 node_modules/
 .mcp.json
 .vscode/mcp.json
+supabase-staging/.env.staging
+supabase-staging/.admin-password
+supabase-staging/supabase/migrations/
