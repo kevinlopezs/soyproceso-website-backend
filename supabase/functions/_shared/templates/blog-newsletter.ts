@@ -1,10 +1,10 @@
 // Plantillas de correo del blog (HTML con tablas y estilos en línea, compatible con Gmail/Outlook).
 import { escapar } from "../notify.ts";
 
-const VERDE = "#0f4c47";
-const DORADO = "#d4af37";
+export const VERDE = "#0f4c47";
+export const DORADO = "#d4af37";
 
-function marco(contenido: string, pie: string): string {
+export function marco(contenido: string, pie: string): string {
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
 <body style="margin:0;padding:0;background:#f3f5f4;font-family:Arial,Helvetica,sans-serif;color:#1f2937;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f5f4;padding:24px 12px;"><tr><td align="center">
@@ -79,7 +79,7 @@ export interface DatosBienvenida {
   urlBaja: string;
 }
 
-const MUTED = "#6b7280";
+export const MUTED = "#6b7280";
 
 function filaBlog(b: TarjetaBlog): string {
   const img = b.imagen

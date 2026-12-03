@@ -65,3 +65,9 @@ verify_jwt = false
 
 [functions.secop-analizar]
 verify_jwt = false
+
+[functions.juego-bienestar]
+verify_jwt = false
+
+[functions.blog-lead-capture]
+verify_jwt = false

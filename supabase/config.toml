@@ -46,6 +46,9 @@ verify_jwt = false
 [functions.blog-lead-capture]
 verify_jwt = false
 
+[functions.juego-bienestar]
+verify_jwt = false
+
 # Newsletter al publicar + indexación. Autoriza por x-publish-secret (trigger) o sesión de admin.
 [functions.blog-on-publish]
 verify_jwt = false
